@@ -1,0 +1,200 @@
+-- LevelBridge • native MineOS catalogue and CC application launcher
+local GUI,system,screen=require('GUI'),require('System'),require('Screen')
+local fs,event=require('Filesystem'),require('Event')
+local root=fs.path(system.getCurrentScript())
+local base=require('Paths').user.applicationData..'LevelBridge/'
+if not fs.isDirectory(base) then assert(fs.makeDirectory(base)) end
+local version='0.3.0-preview.1'
+local receipt=base..'accepted-version.txt'
+local accepted=fs.exists(receipt) and fs.read(receipt)==version
+local checked=false
+local R={}
+local function init()
+ local ok,r=pcall(function()return assert(loadfile(root..'Runtime.lua'))()(root,base)end)
+ if not ok then GUI.alert('LevelBridge: '..tostring(r));return false end
+ R=r;return true
+end
+local sw,sh=screen.getResolution()
+if sw<76 or sh<24 then GUI.alert('LevelBridge: нужно разрешение от 76x24');return end
+if accepted and not init() then return end
+local W,H=math.min(122,sw-2),math.min(36,sh-4)
+local ws,win=system.addWindow(GUI.filledWindow(1,1,W,H,0x1C1D21))
+local title=win:addChild(GUI.object(12,2,W-12,1));title.blockScreenEvents=false
+local view=win:addChild(GUI.object(1,4,W,H-3))
+local ink,side,panel,detail,accent,dim,white,green=0x1C1D21,0x232429,0x2B2C31,0x35363B,0xFFC65A,0xACABB4,0xF6F5F2,0x79D7AF
+local palette={0xf0f0f0,0xf2b233,0xe57fd8,0x99b2f2,0xdede6c,0x7fcc19,0xf2b2cc,0x4c4c4c,0x999999,0x4c99b2,0xb266e5,0x3366cc,0x7f664c,0x57a64e,0xcc4c4c,0x111111}
+local tabs={'Магазин','Мои приложения','Проверка'}
+local demo={name='CC Terminal',author='LevelBridge',code='demo.local',demo=true}
+local tab,offset,chosen,query,editing,confirm=1,0,nil,'',false,nil
+local zones={};local S=W<88 and 17 or 21;local D=math.min(33,math.floor(W*0.33));local right=W-D+1
+local visible=math.floor((view.height-5)/4)
+local function clip(s,n)
+ s=tostring(s):gsub('%c',' ');if unicode.len(s)>n then return unicode.sub(s,1,n-1)..'…' end;return s
+end
+local function text(x,y,s,c,max)screen.drawText(view.x+x-1,view.y+y-1,c,clip(s,max or W-x+1)) end
+local function rect(x,y,w,h,c)screen.drawRectangle(view.x+x-1,view.y+y-1,w,h,c,white,' ') end
+local function zone(x,y,w,h,fn)zones[#zones+1]={x,y,w,h,fn}end
+local function button(x,y,width,label,bg,fg,fn)
+ rect(x,y,width,1,bg);text(x+math.max(0,math.floor((width-unicode.len(label))/2)),y,label,fg,width);zone(x,y,width,1,fn)
+end
+local function list()
+ local rows,seen={},{}
+ local function add(a)
+  if query=='' or (a.name..' '..a.author):lower():find(query:lower(),1,true) then rows[#rows+1]=a end
+ end
+ if tab==3 then add(demo) else
+  for _,a in ipairs(R.rows)do seen[a.code]=true;if tab==1 or R.pkg.installed[a.code] then add(a) end end
+  if tab==2 then for id,name in pairs(R.pkg.installed)do if not seen[id] then add({name=name,code=id,author='Локальный пакет'}) end end end
+ end
+ return rows
+end
+local function icon(x,y,a,bg)
+ local raw=R.pkg.icons[a.code];local tile=({0x5F55AA,0x207582,0x9A4B69,0x4365A7})[(a.code:byte(1) or 0)%4+1]
+ if not raw then rect(x,y,6,3,tile);text(x+2,y+1,a.demo and '>_' or a.name:sub(1,2):upper(),white,2);return end
+ for row=0,2 do for col=0,2 do
+  local pos=row*9+col+1;local n=math.max(0,raw:byte(pos)-128)
+  local function pixel(i)
+   local k=pos+(math.floor(n/2^i)%2==1 and 3 or 6);local c=tonumber(raw:sub(k,k),16);return c and palette[c+1] or bg
+  end
+  for dx=0,1 do screen.set(view.x+x+col*2+dx-1,view.y+y+row-1,pixel(4+dx),pixel(dx),'▀') end
+ end end
+end
+local function selectTab(i)tab=i;chosen=nil;offset=0;query='';confirm=nil;R.message=nil end
+local function back()R.stop();R.message='Возврат в магазин';confirm=nil end
+local function run(a)editing=false;confirm=nil;R.run(a,view.width,view.height-2)end
+local function change(a,action)
+ if confirm~=action then confirm=action;return end
+ confirm=nil;R.begin(action=='add' and 'Установка' or 'Удаление',function()
+  if action=='add' then R.pkg.install(a) else R.pkg.remove(a.code) end
+ end)
+end
+local function proceed()
+ if accepted or not checked or not init() then return end
+ accepted=true
+ local ok,saved=pcall(fs.write,receipt,version)
+ if not ok or not saved then R.message='Не удалось сохранить выбор. При следующем запуске предупреждение появится снова.' end
+end
+local function toggle()checked=not checked end
+local function decline()win:remove()end
+local function warning(h)
+ local x=math.floor((W-66)/2)+1;local y=math.floor((h-15)/2)+1
+ rect(1,1,W,h,ink);rect(x,y,66,15,panel);rect(x,y,1,15,accent)
+ text(x+4,y+1,'Внимание!',accent);text(x+40,y+1,version,dim)
+ text(x+4,y+3,'Это предварительная версия LevelBridge.',white)
+ text(x+4,y+4,'Большинство приложений могут не запуститься',white)
+ text(x+4,y+5,'или работать с ошибками.',white)
+ text(x+4,y+7,'В каталоге есть сторонние программы. Запускайте',dim)
+ text(x+4,y+8,'только те, которым доверяете.',dim)
+ rect(x+4,y+10,5,1,checked and green or 0x61636A)
+ rect(x+(checked and 7 or 4),y+10,2,1,white)
+ text(x+11,y+10,'Я принимаю',checked and green or white)
+ zone(x+4,y+10,18,1,toggle)
+ button(x+4,y+12,14,'Выйти',detail,white,decline)
+ button(x+44,y+12,18,'Продолжить',checked and accent or detail,checked and ink or dim,proceed)
+end
+title.draw=function(o)
+ screen.drawText(o.x,o.y,white,'LevelBridge');screen.drawText(o.x+14,o.y,dim,'/   '..clip(R.job or 'Предварительная версия 0.3',o.width-18))
+end
+view.draw=function(o)
+ local h=o.height;zones={}
+ if not accepted then warning(h);return end
+ rect(1,1,W,h,panel)
+ if R.flush then
+  button(2,1,17,'< Назад   F12',accent,ink,back);text(21,1,R.job,white)
+  R.left,R.top=o.x,o.y+2;R.flush(true);return
+ end
+ rect(1,1,S,h,side);rect(right,1,D,h,detail)
+ text(3,2,'LEVEL / STORE',accent)
+ for i,label in ipairs(tabs)do
+  local y=3+i*3
+  if tab==i then rect(1,y-1,S,3,ink);rect(1,y-1,1,3,accent) end
+  text(3,y,label,tab==i and white or dim,S-2);zone(1,y-1,S,3,function()selectTab(i)end)
+ end
+ text(3,h-4,R.online and 'В сети' or 'Локальный список',R.online and green or dim,S-2)
+ button(2,h-2,S-2,'Обновить',detail,white,function()R.begin('Обновление',R.refresh)end)
+ local rows=list();local width=right-S-1
+ offset=math.max(0,math.min(offset,#rows-visible));local current
+ for _,a in ipairs(rows)do if a.code==chosen then current=a end end
+ current=current or rows[offset+1];chosen=current and current.code
+ rect(S+2,2,width-3,1,ink);text(S+3,2,(editing and '> ' or '  ')..(query=='' and not editing and 'Поиск по каталогу' or query)..(editing and '_' or ''),editing and accent or dim,width-5)
+ zone(S+2,2,width-3,1,function()editing=true end)
+ for i=1,visible do
+  local a=rows[offset+i];if not a then break end
+  local y=4+(i-1)*4;local bg=a==current and detail or panel
+  rect(S+1,y,width,3,bg);if a==current then rect(S+1,y,1,3,accent)end
+  icon(S+3,y,a,bg);text(S+10,y,a.name,white,width-11);text(S+10,y+1,'@'..a.author,dim,width-11)
+  if R.pkg.installed[a.code]then text(S+10,y+2,'Установлено',green,width-11)end
+  zone(S+1,y,width,3,function()chosen=a.code;confirm=nil;R.message=nil end)
+ end
+ text(S+3,h-1,#rows==0 and 'Ничего не найдено' or ((offset+1)..'–'..math.min(offset+visible,#rows)..' / '..#rows),dim)
+ button(right-10,h-1,4,'<',ink,white,function()offset=offset-visible;chosen=nil;confirm=nil end)
+ button(right-5,h-1,4,'>',ink,white,function()offset=offset+visible;chosen=nil;confirm=nil end)
+ local x,n=right+2,D-4
+ if current then
+  local a=current;local installed=R.pkg.installed[a.code]
+  text(x,2,a.name,white,n);text(x,3,'@'..a.author,dim,n)
+  text(x,5,a.demo and 'Встроенный тест' or 'ID  '..a.code,dim,n)
+  text(x,6,installed and 'На диске' or a.demo and 'Без сети' or 'Проверка при установке',green,n)
+  if installed or a.demo then
+   button(x,8,n,'Запустить',accent,ink,function()run(a)end)
+   if installed then button(x,10,n,confirm=='del' and 'Удалить пакет?' or 'Удалить',ink,0xFF9583,function()change(a,'del')end) end
+  else
+   button(x,8,n,confirm=='add' and 'Подтвердить' or 'Установить',accent,ink,function()change(a,'add')end)
+  end
+ end
+ local msg=R.message or 'Запускайте только знакомые приложения.'
+ if confirm then msg=confirm=='add' and 'Загрузить с Leveloper? Нажмите ещё раз.' or 'Сохранения останутся. Нажмите ещё раз.' end
+ for i=0,math.min(4,h-13)do text(x,12+i,unicode.sub(msg,i*n+1,(i+1)*n),confirm and accent or dim,n) end
+end
+local function handle(workspace,o,e,addr,a,b,c)
+ if win.hidden then return end
+ local keyboard=e=='key_down' or e=='key_up' or e=='clipboard'
+ if keyboard and win.parent.children[#win.parent.children]~=win then return end
+ if not accepted then
+  if e=='touch' then
+   local x,y=math.ceil(a)-o.x+1,math.ceil(b)-o.y+1
+   for _,z in ipairs(zones)do if x>=z[1] and y>=z[2] and x<z[1]+z[3] and y<z[2]+z[4] then z[5]();break end end
+  elseif e=='key_down' and b==57 then toggle()
+  elseif e=='key_down' and b==28 then proceed()
+  elseif e=='key_down' and b==1 then decline()
+  else return end
+  ws:draw();return
+ end
+ if e=='key_down' and b==88 and R.task then back();ws:draw();return end
+ if R.flush then
+  if e=='touch' and b<o.y+2 then if a>=o.x+1 and a<=o.x+17 then back() end
+  elseif e=='key_down' then R.send('key',b,false);if a>=32 and a<256 then R.send('char',string.char(a))end
+  elseif e=='key_up' then R.send('key_up',b)
+  elseif e=='clipboard' then R.send('paste',a)
+  elseif e=='touch' or e=='drop' or e=='drag' or e=='scroll' then
+   if b>=o.y+2 then R.send(({touch='mouse_click',drop='mouse_up',drag='mouse_drag',scroll='mouse_scroll'})[e],e=='scroll' and -c or c+1,math.floor(a-o.x+1),math.floor(b-o.y-1)) end
+  else return end
+ elseif R.task then return
+ elseif e=='touch' then
+  editing=false;local x,y=a-o.x+1,b-o.y+1
+  for _,z in ipairs(zones)do if x>=z[1] and y>=z[2] and x<z[1]+z[3] and y<z[2]+z[4] then z[5]();break end end
+ elseif e=='scroll' then offset=offset-c;chosen=nil;confirm=nil
+ elseif e=='key_down' and editing then
+  if b==14 then query=unicode.sub(query,1,math.max(0,unicode.len(query)-1)) elseif b==28 or b==1 then editing=false elseif a>=32 and a<127 and #query<32 then query=query..string.char(a) end
+  offset=0;chosen=nil;confirm=nil
+ elseif e=='key_down' and b==1 then confirm=nil;editing=false;query=''
+ else return end
+ ws:draw()
+end
+view.eventHandler=function(...)
+ local ok,err=pcall(handle,...);if not ok then if R.stop then R.stop() end;R.message=tostring(err);ws:draw()end
+end
+local timer=event.addHandler(function()
+ if R.task then
+  local ok,dirty=pcall(R.tick)
+  if not ok then R.stop();R.message=tostring(dirty) end
+  if dirty and not win.hidden then ws:draw() end
+ end
+end,0.1)
+local remove=win.remove
+win.remove=function(self,...)
+ event.removeHandler(timer);if R.stop then R.stop() end;return remove(self,...)
+end
+win.actionButtons.maximize.disabled=true
+ws:draw()
+
