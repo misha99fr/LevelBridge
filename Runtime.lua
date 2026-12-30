@@ -13,8 +13,9 @@ return function(root,base)
  end
  local function decode(s)local f=load('return '..s,'data','t',{});if f then local ok,r=pcall(f);if ok then return r end end end
  E.textutils={serialize=serialize,unserialize=decode,serialise=serialize,unserialise=decode}
+ local queue={};E.held={}
  local O={clock=computer.uptime,date=os and os.date,time=function()return computer.uptime()/3600%24 end,epoch=function()return math.floor(computer.uptime()*1000)end}
- E.os=O;O.pullEventRaw=coroutine.yield;O.pullEvent=coroutine.yield
+ E.os=O;function O.queueEvent(...)if #queue<128 then queue[#queue+1]=table.pack(...) end end;O.pullEventRaw=coroutine.yield;O.pullEvent=coroutine.yield
  function O.startTimer(dt)R.nextID=R.nextID+1;R.timers[R.nextID]=computer.uptime()+dt;return R.nextID end
  function O.cancelTimer(id)R.timers[id]=nil end
  function O.sleep(dt)local id=O.startTimer(dt or 0);repeat local _,n=O.pullEvent('timer') until n==id end;E.sleep=O.sleep
@@ -52,7 +53,7 @@ return function(root,base)
    local id,title=field('code'),field('title')
    if #id<=40 and id:match('^[%w_-]+$') and title:find('%S') and not seen[id] then
     seen[id]=true;P.icon(part,id)
-    rows[#rows+1]={code=id,name=title:gsub('_',' '),author=field('creator_name')}
+    rows[#rows+1]={code=id,name=title:gsub('_',' '),author=field('creator_name'),revision=field('version')}
     if #rows>=200 then break end
    end
   end
@@ -70,22 +71,25 @@ return function(root,base)
  end
  function R.stop()
   if R.request then pcall(R.request.close);R.request=nil end
-  R.task=nil;R.timers={};R.flush=nil;R.job=nil;R.filter=nil
+  R.activeID=nil;R.task=nil;queue={};E.held={};R.timers={};R.flush=nil;R.job=nil;R.filter=nil
  end
  function R.send(...)
+  local name,k=...;if name=='key' then E.held[k]=true elseif name=='key_up' then E.held[k]=nil end
   if not R.task or R.filter and R.filter~=(...) then return false end
   local ok,v=coroutine.resume(R.task,...)
   if not ok or coroutine.status(R.task)=='dead' then
-   local job=R.job;R.stop();R.message=not ok and tostring(v) or R.error or (job..': готово');R.error=nil
+   local job=R.job;if R.activeID and (not ok or R.error) then R.failed[R.activeID]=true end;R.stop();R.message=not ok and tostring(v) or R.error or (job..': готово');R.error=nil
   else R.filter=v end
   return true
  end
  function R.begin(job,fn)
   R.stop();R.job=job;R.error=nil;R.message=job..'...';R.task=coroutine.create(fn);R.send()
  end
+ R.failed={}
  local terminal=assert(loadfile(root..'Terminal.lua'))()
  function R.run(app,width,height)
   R.begin(app.name,function()
+   R.activeID=app.code
    local screen=require('Screen');local fg,bg=0xffffff,0
    local gpu={getResolution=function()return width,height end,setBackground=function(c)bg=c end,setForeground=function(c)fg=c end}
    function gpu.set(x,y,s)
@@ -109,6 +113,7 @@ return function(root,base)
   end)
  end
  function R.tick()
+  if #queue>0 then local e=table.remove(queue,1);return R.send(table.unpack(e,1,e.n)) end
   if R.filter=='tick' then return R.send('tick') end
   for id,deadline in pairs(R.timers)do if computer.uptime()>=deadline then R.timers[id]=nil;return R.send('timer',id) end end
  end

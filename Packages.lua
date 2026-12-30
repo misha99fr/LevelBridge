@@ -56,6 +56,18 @@ return function(E,base,fetch)
   assert(#p>0 and #p<=240 and not p:find('[%c:]') and not p:find(string.char(92),1,true) and not p:find('//',1,true) and not p:match('^/') and not p:match('/$'),'Invalid path')
   for k in p:gmatch('[^/]+') do assert(k~='.' and k~='..','Invalid path') end
  end
+ local function entryPoint(entries)
+  if entries['main.lua'] then return 'main.lua' end
+  local candidate
+  for name,v in pairs(entries) do
+   if v~='folder' and not name:find('/',1,true) and name:lower():match('%.lua$') then
+    if candidate then error('Несколько скриптов без main.lua. Неясно, какой запускать.',0) end
+    candidate=name
+   end
+  end
+  if not candidate then error('В корне пакета нет Lua-скрипта.',0) end
+  return candidate
+ end
  local function unpackFiles(s)
   if s:sub(1,#marker)~=marker then return {['main.lua']=s} end
   local out,pos,count={},#marker+1,0
@@ -66,7 +78,7 @@ return function(E,base,fetch)
    local p=s:sub(b+1,b+n);checkPath(p);assert(not out[p],'Duplicate path')
    out[p]=s:sub(b+n+1,b+n+m);pos=b+n+m+1
   end
-  assert(out['main.lua'],'Needs main.lua');return out
+  return out
  end
  local function download(id)
   local function get(p)
@@ -92,12 +104,12 @@ return function(E,base,fetch)
     end
    end
   end
-  scan('',0);assert(seen['main.lua']=='file','Needs main.lua')
+  scan('',0);local entry=entryPoint(seen)
   local chunks,total={marker},0
   for _,file in ipairs(names) do
    local data=get(file);total=total+#data
    assert(#data<=131072 and total<=393216,'Package exceeds limit')
-   if file=='main.lua' then
+   if file==entry then
     assert(#data>0,'Empty main.lua');local fn,why=load(data,'@'..id,'t',{});assert(fn,why)
    end
    chunks[#chunks+1]=#file..':'..#data..':'..file;chunks[#chunks+1]=data
@@ -157,7 +169,7 @@ return function(E,base,fetch)
   function fs.getSize(p)local v=entries[norm(p)];return type(v)=='string' and #v or 0 end
   function fs.list(p)
    p=norm(p);assert(entries[p]==true,'Not a directory');local out={}
-   for k in pairs(entries)do if k~='' and fs.getDir(k)==p then out[#out+1]=k end end
+   for k in pairs(entries)do if k~='' and fs.getDir(k)==p then out[#out+1]=fs.getName(k) end end
    table.sort(out);return out
   end
   local function encode()
@@ -242,8 +254,8 @@ return function(E,base,fetch)
  function M.run(id)
   assert(valid(id) and installed[id],'Not installed')
   local f=assert(io.open(filename(id),'rb'));local data=f:read('*a');f:close()
-  local src=data:match('^[^\n]*\n(.*)$');assert(src and #src>27,'Invalid package');local bundle=unpackFiles(src:sub(28));src=bundle['main.lua'];data=nil
-  if src:find('lUtils.shapescape',1,true) then error('Нужен Shapescape из LevelOS. Пакет установлен, но запуск пока не поддерживается.',0) end
+  local src=data:match('^[^\n]*\n(.*)$');assert(src and #src>27,'Invalid package');local bundle=unpackFiles(src:sub(28));local entry=entryPoint(bundle);src=bundle[entry];data=nil
+  if src:find('lUtils.shapescape',1,true) and id~='z1xtxlzY' and id~='ZXoL3W7X' then error('Нужен Shapescape из LevelOS. Пакет установлен, но запуск пока не поддерживается.',0) end
   local env=copy(E,'assert error ipairs pairs next tostring tonumber type select pcall xpcall unpack print write sleep _VERSION')
   for _,k in ipairs({'table','string','math','colors','keys','bit32','parallel'}) do if E[k] then env[k]=copy(E[k]) end end
   env.colours=env.colors;env._G=env
@@ -267,18 +279,20 @@ return function(E,base,fetch)
   if not ready then log(id,app);E.lUtils.popup('Save error',tostring(app):sub(1,135),36,11,{'OK'});return false,app end
   env.fs=app
   local loaded,loading={['cc.expect']=checks},{}
-  local function localLoad(p)
-   p=app.combine(p);local src=bundle[p]
+  local function localLoad(p,mode,scope)
+   p=app.combine(p)
+   if p=='rom/modules/main/cc/expect.lua' then return function()return checks end end
+   local src=bundle[p]
    if not src then return nil,'Not in package: '..p end
-   return load(src,'@'..id..'/'..p,'t',env)
+   return load(src,'@'..id..'/'..p,'t',type(mode)=='table' and mode or scope or env)
   end
   env.loadfile=localLoad
   function env.dofile(p)return assert(localLoad(p))() end
   function env.require(name)
    if loaded[name]~=nil then return loaded[name] end
    assert(type(name)=='string' and not loading[name],'Circular module')
-   local path=name:gsub('%.lua$',''):gsub('%.','/')
-   for _,p in ipairs({name,path..'.lua',path..'/init.lua','lib/'..path..'.lua'}) do
+   local path=name:gsub('^%./',''):gsub('%.lua$',''):gsub('%.','/')
+   for _,p in ipairs({name,name..'.lua',path..'.lua',path..'/init.lua','lib/'..path..'.lua'}) do
     local key=app.combine(p)
     if bundle[key] then
      local fn=assert(localLoad(key));loading[name]=true
@@ -295,12 +309,149 @@ return function(E,base,fetch)
   env.term=copy(E.term,'clear clearLine getCursorPos setCursorPos setCursorBlink getCursorBlink getSize setTextColor setBackgroundColor getTextColor getBackgroundColor setTextColour setBackgroundColour isColor isColour scroll write blit')
   env.os=copy(E.os,'pullEvent pullEventRaw clock time date epoch startTimer cancelTimer sleep')
   env.paintutils={drawPixel=function(x,y,c)if c then env.term.setBackgroundColor(c) end;env.term.setCursorPos(x,y);env.term.write(' ')end}
+  -- The window is the guest terminal only. No MineOS desktop or host shell access.
+  local t=env.term;local native=E.term.native()
+  for k,v in pairs(copy(E.term,'current redirect native getPaletteColor setPaletteColor getPaletteColour setPaletteColour getTextColour getBackgroundColour isColour')) do t[k]=v end
+  env.window={create=E.window.create}
+  local script=entry
+  env.shell.getRunningProgram=function()return script end
+  env.shell.aliases=function()return {}end;env.shell.getCompletionInfo=env.shell.aliases
+  env.shell.path=function()return '.:'end
+  env.os.getComputerLabel=function()return 'LevelBridge' end
+  env.textutils.formatTime=function(v,full)
+   local h=math.floor(v)%24;local m=math.floor(v*60)%60
+   return ('%d:%02d%s'):format(full and h or (h+11)%12+1,m,full and '' or h<12 and ' AM' or ' PM')
+  end
+  env.os.day=function()return math.floor(env.os.epoch()/86400000)end
+  env.os.queueEvent=E.os.queueEvent
+  env.table.maxn=env.table.maxn or function(tbl)local n=0;for k in pairs(tbl) do if type(k)=='number' then n=math.max(n,k)end end;return n end
+  local settings={}
+  env.settings={get=function(k,d)if settings[k]==nil then return d end;return settings[k]end,set=function(k,v)settings[k]=v end,unset=function(k)settings[k]=nil end}
+  if id=='bpBYV1aG' and not env.http then
+   -- Let the original client load its local dependencies and check its settings.
+   -- Do not open host sockets or expose arbitrary HTTP to packages.
+   env.http=setmetatable({},{__index=function()error('YouCube: нет WebSocket и аудиовыхода CC.',0)end})
+  end
+  local function int(x)return x<0 and math.ceil(x) or math.floor(x) end
+  env.math.random=function(a,b)
+   if b then return math.random(int(a),int(b)) elseif a then return math.random(int(a)) else return math.random() end
+  end
+  env.math.atan2=env.math.atan2 or math.atan
+  env.keys.leftBracket=26;env.keys.rightBracket=27;env.keys.rightCtrl=157
+  env.coroutine=copy(coroutine,'create resume status running yield wrap')
+  env.setmetatable,env.getmetatable=setmetatable,function(obj)if type(obj)=='table' then return getmetatable(obj) end end
+  env.rawget,env.rawset,env.rawequal=rawget,rawset,rawequal
+  env.arg={[0]=script};env._ENV=env;env._HOST='ComputerCraft 1.108 (LevelBridge)'
+  env.load=function(s,n,m,e)return load(s,n,'t',e or env)end;env.loadstring=env.load
+  env.printError=env.print;env.package={loaded=loaded,preload={},path='?.lua;lib/?.lua;?/init.lua'}
+  local win={win=native,winMode='windowed',title=installed[id]}
+  env.LevelOS={self={window=win},setTitle=function(s)win.title=tostring(s) end,
+    maximize=function()win.winMode='maximized' end,setWin=function()return native.getSize()end}
+  local function runFile(p,window,...)
+   local fn,err=localLoad(p);if not fn then return false,err end
+   local old=script;script=app.combine(p);local ret=table.pack(pcall(fn,...));script=old
+   return table.unpack(ret,1,ret.n)
+  end
+  env.lOS={started=true,tbSize=0,wAll=native,run=runFile,notification=function(_,s)env.print(s)end}
+  env.shell.run=function(p,...)return runFile(p,win,...) end;env.shell.execute=env.shell.run
+  env.lUtils={asset={load=function(p)
+   local f=app.open(p,'r');if not f then return nil end
+   local s=f.readAll();f.close();return env.textutils.unserialize((s:gsub(string.char(194)..'([\128-\191])','%1')))
+  end},isHolding=function(key)return E.held and E.held[key] or false end}
+  function env.lUtils.centerText(s,y)
+   local _,cy=t.getCursorPos();t.setCursorPos(math.floor((t.getSize()-#s)/2)+1,y or cy);t.write(s)
+  end
+  function env.lUtils.renderImg(img,x,y)
+   if type(img)~="table" then return end
+   local bg=env.colors.toBlit(t.getBackgroundColor());local fg=env.colors.toBlit(t.getTextColor())
+   for j,row in ipairs(img) do
+    t.setCursorPos(x,y+j-1);t.blit(row[1],row[2]:gsub('[ T]',fg),(row[3]:gsub('[ T]',bg)))
+   end
+  end
+  -- Two vertical virtual pixels per character, folded into upper half blocks.
+  local targets={}
+  env.blittle={createWindow=function(parent,x,y,w,h)
+   local buf=E.window.create(parent,1,1,w,h*2,false)
+   local move=buf.reposition
+   buf.reposition=function(a,b,c,d)x,y,w,h=a,b,c or w,d or h;move(1,1,w,h*2)end
+   targets[buf]=function()
+    for j=1,h do
+     local _,_,top=buf.getLine(2*j-1);local _,_,bottom=buf.getLine(2*j)
+     parent.setCursorPos(x,y+j-1);parent.blit(string.char(223):rep(w),top,bottom)
+    end
+   end
+   return buf
+  end}
+  t.redirect=function(nextTerm)
+   local prev=E.term.current();if targets[prev] then targets[prev]() end
+   return E.term.redirect(nextTerm)
+  end
+  -- Basic Shapescape: static slides, text, buttons and event scripts.
+  if src:find('lUtils.shapescape',1,true) then
+   local slides,page,done,ox,oy,objects=nil,1,false,0,0,{}
+   local api,shape={},{}
+   env.lUtils.shapescape=api
+   function shape.getSlide()return slides[page] end
+   function shape.getSlides()return slides end
+   function shape.setSlide(n)assert(slides[n],'Invalid slide');page=n end
+   function shape.exit()done=true end
+   local function paint(o)
+    local w,h=o.x2-o.x1+1,o.y2-o.y1+1
+    if w<1 or h<1 then return end
+    local x,y=ox+o.x1,oy+o.y1
+    if o.color and o.color>0 then
+     t.setBackgroundColor(o.color)
+     for j=0,h-1 do t.setCursorPos(x,y+j);t.write((' '):rep(w)) end
+    end
+    if o.txt and o.txt~='' then
+     local lines,line={},''
+     for word in tostring(o.txt):gmatch('%S+')do
+      if #line>0 and #line+#word+1>w then lines[#lines+1]=line;line='' end
+      line=(line=='' and '' or line..' ')..word:sub(1,w)
+     end
+     lines[#lines+1]=line;t.setTextColor(o.txtcolor or 1)
+     for i=1,math.min(h,#lines) do
+      local str=lines[i];t.setCursorPos(x+math.floor((w-#str)/2),y+math.max(0,math.floor((h-#lines)/2))+i-1);t.write(str)
+     end
+    end
+   end
+   function api.addScript(o,index,key,assets,_,pages)
+    slides=pages;objects[o]=objects[o] or {};o.render=function()paint(o)end
+    local scope=setmetatable({self=o,shapescape=shape},{__index=env})
+    objects[o][key]=assert(load(assets[index].content,'@'..id..':'..index,'t',scope))
+   end
+   function api.run(pages)
+    slides=pages;local prev
+    while not done do
+     local slide=slides[page];local w,h=t.getSize()
+     ox=math.max(0,math.floor((w-slide.w)/2));oy=math.max(0,math.floor((h-slide.h)/2))
+     t.setBackgroundColor(32768);t.clear()
+     for _,o in ipairs(slide.objs) do
+      local handlers=objects[o] or {}
+      if page~=prev and handlers.Initialize then handlers.Initialize() end
+      if handlers.update then handlers.update() end
+      paint(o)
+     end
+     prev=page
+     local e,b,x,y=env.os.pullEvent()
+     if e=='mouse_click' or e=='mouse_up' then
+      x,y=x-ox,y-oy
+      for i=#slide.objs,1,-1 do
+       local o=slide.objs[i];local fn=objects[o] and objects[o][e]
+       if fn and x>=o.x1 and x<=o.x2 and y>=o.y1 and y<=o.y2 then fn(e,b,x,y);break end
+      end
+     end
+    end
+   end
+  end
   local fn,err=load(src,'@'..id,'t',env)
   local ok=false;if fn then ok,err=pcall(fn) end
   if not ok then
    log(id,err)
    local msg=tostring(err)
-   if msg:find("global 'LevelOS'",1,true) or msg:find("global 'lUtils'",1,true) then
+   if msg:find('No speakers attached',1,true) then
+    msg='Для Musiclo нужны динамик CC и декодер DFPWM. В LevelBridge их пока нет.'
+   elseif msg:find("global 'LevelOS'",1,true) or msg:find("global 'lUtils'",1,true) then
     msg='Нужен API LevelOS. Эта версия лаунчера его не поддерживает.'
    end
    E.lUtils.popup('Compatibility',unicode.sub(msg,1,135),36,11,{'OK'})
