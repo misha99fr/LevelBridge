@@ -7,6 +7,9 @@ return function(root,base)
  E.parallel=assert(loadfile(root..'parallel.lua'))()
  E.keys={enter=28,space=57,backspace=14,leftCtrl=29,leftShift=42,rightShift=54,tab=15,left=203,right=205,up=200,down=208,delete=211,escape=1}
  for i,k in ipairs({30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,22,47,17,45,21,44})do E.keys[string.char(96+i)]=k end
+ E.keys.leftAlt=56;E.keys.rightAlt=184;E.keys.rightCtrl=157;E.keys.home=199;E.keys['end']=207
+ for i=1,12 do E.keys['f'..i]=i<=10 and 58+i or 76+i end
+ function E.keys.getName(code)for name,v in pairs(E.keys)do if v==code then return name end end end
  local function serialize(v)
   if type(v)=='string' then return string.format('%q',v) elseif type(v)~='table' then return tostring(v) end
   local t={};for k,x in pairs(v)do t[#t+1]='['..serialize(k)..']='..serialize(x)end;return '{'..table.concat(t,',')..'}'
@@ -36,7 +39,7 @@ return function(root,base)
    while true do
     local s,why=req.read(4096);if not s then if why then return nil,'Ошибка чтения' end;break end
     if #s==0 then wait() else
-     n=n+#s;if n>131072 then return nil,'Файл больше 128 КиБ' end
+     n=n+#s;if n>(post and 262144 or 131072) then return nil,post and 'Файл больше 256 КиБ' or 'Каталог больше 128 КиБ' end
      chunks[#chunks+1]=s;if #chunks%8==0 then wait() end
     end
    end
@@ -71,14 +74,19 @@ return function(root,base)
  end
  function R.stop()
   if R.request then pcall(R.request.close);R.request=nil end
-  R.activeID=nil;R.task=nil;queue={};E.held={};R.timers={};R.flush=nil;R.job=nil;R.filter=nil
+  R.finished=nil;R.activeID=nil;R.task=nil;queue={};E.held={};R.timers={};R.flush=nil;R.job=nil;R.filter=nil
  end
  function R.send(...)
   local name,k=...;if name=='key' then E.held[k]=true elseif name=='key_up' then E.held[k]=nil end
   if not R.task or R.filter and R.filter~=(...) then return false end
   local ok,v=coroutine.resume(R.task,...)
   if not ok or coroutine.status(R.task)=='dead' then
-   local job=R.job;if R.activeID and (not ok or R.error) then R.failed[R.activeID]=true end;R.stop();R.message=not ok and tostring(v) or R.error or (job..': готово');R.error=nil
+   if ok and R.activeID and R.flush and not R.error then
+    R.failed[R.activeID]=nil;R.finished=true;R.task=nil;R.timers={};queue={};return true
+   end
+   local job=R.job;if R.activeID and (not ok or R.error) then local reason=tostring(R.error or v)
+    R.failed[R.activeID]=reason
+    pcall(function()fs.append(base..'compat.log','[Preview 6] '..R.activeID..': '..reason:sub(1,500)..string.char(10))end) end;R.stop();R.message=not ok and tostring(v) or R.error or (job..': готово');R.error=nil
   else R.filter=v end
   return true
  end

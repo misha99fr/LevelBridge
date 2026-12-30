@@ -74,7 +74,7 @@ return function(E,base,fetch)
   while pos<=#s do
    local a,b,n,m=s:find('(%d+):(%d+):',pos);assert(a==pos,'Broken package')
    n,m=tonumber(n),tonumber(m);count=count+1
-   assert(count<=64 and n<=240 and m<=131072 and b+n+m<=#s,'Invalid record')
+   assert(count<=64 and n<=240 and m<=262144 and b+n+m<=#s,'Invalid record')
    local p=s:sub(b+1,b+n);checkPath(p);assert(not out[p],'Duplicate path')
    out[p]=s:sub(b+n+1,b+n+m);pos=b+n+m+1
   end
@@ -108,7 +108,7 @@ return function(E,base,fetch)
   local chunks,total={marker},0
   for _,file in ipairs(names) do
    local data=get(file);total=total+#data
-   assert(#data<=131072 and total<=393216,'Package exceeds limit')
+   assert(#data<=262144 and total<=524288,'Package exceeds limit')
    if file==entry then
     assert(#data>0,'Empty main.lua');local fn,why=load(data,'@'..id,'t',{});assert(fn,why)
    end
@@ -255,7 +255,9 @@ return function(E,base,fetch)
   assert(valid(id) and installed[id],'Not installed')
   local f=assert(io.open(filename(id),'rb'));local data=f:read('*a');f:close()
   local src=data:match('^[^\n]*\n(.*)$');assert(src and #src>27,'Invalid package');local bundle=unpackFiles(src:sub(28));local entry=entryPoint(bundle);src=bundle[entry];data=nil
-  if src:find('lUtils.shapescape',1,true) and id~='z1xtxlzY' and id~='ZXoL3W7X' then error('Нужен Shapescape из LevelOS. Пакет установлен, но запуск пока не поддерживается.',0) end
+  if id=='nCRVC0sJ' then error('LegacyPort содержит компоненты загрузчика, а не отдельное приложение.',0) end
+  if id=='mOEOetye' then error('Slime Text требует редактор Shapescape и API окон LevelOS.',0) end
+  if src:find('lUtils.shapescape',1,true) and id~='YkJ10exd' and id~='z1xtxlzY' and id~='ZXoL3W7X' then error('Нужен Shapescape из LevelOS. Пакет установлен, но запуск пока не поддерживается.',0) end
   local env=copy(E,'assert error ipairs pairs next tostring tonumber type select pcall xpcall unpack print write sleep _VERSION')
   for _,k in ipairs({'table','string','math','colors','keys','bit32','parallel'}) do if E[k] then env[k]=copy(E[k]) end end
   env.colours=env.colors;env._G=env
@@ -278,7 +280,41 @@ return function(E,base,fetch)
   local ready,app=pcall(appFS,id,bundle)
   if not ready then log(id,app);E.lUtils.popup('Save error',tostring(app):sub(1,135),36,11,{'OK'});return false,app end
   env.fs=app
-  local loaded,loading={['cc.expect']=checks},{}
+  -- Cash reads history and startup scripts with Lua file methods, not CC handles.
+  -- Expose only virtual files, never MineOS io or the host filesystem.
+  env.io={}
+  function env.io.open(path,mode)
+   mode=mode or 'r'
+   if mode~='r' and mode~='rb' then return nil,'io.open: read only; use fs.open for writing' end
+   local h,why=app.open(path,mode);if not h then return nil,why end
+   local file={}
+   function file:read(fmt)
+    if fmt==nil or fmt=='*l' or fmt=='l' then return h.readLine() end
+    if fmt=='*L' or fmt=='L' then return h.readLine(true) end
+    if fmt=='*a' or fmt=='a' then return h.readAll() end
+    if type(fmt)=='number' then return h.read(fmt) end
+    error('Unsupported read format',2)
+   end
+   function file:lines(fmt)return function()return file:read(fmt or '*l')end end
+   function file:close()h.close();return true end
+   return file
+  end
+  local strings={}
+  function strings.wrap(text,width)
+   width=math.floor(width or env.term.getSize());assert(width>0,'Bad width')
+   local lines={}
+   for line in (text..string.char(10)):gmatch('(.-)'..string.char(10)) do
+    while #line>width do
+     local pos=line:sub(1,width+1):match('^.*()%s')
+     if pos and pos>1 then lines[#lines+1]=line:sub(1,pos-1);line=line:sub(pos+1)
+     else lines[#lines+1]=line:sub(1,width);line=line:sub(width+1) end
+    end
+    lines[#lines+1]=line
+   end
+   return lines
+  end
+  function strings.ensure_width(str,width)return (str:sub(1,width)..(' '):rep(math.max(0,width-#str))) end
+  local loaded,loading={['cc.expect']=checks,['cc.strings']=strings},{}
   local function localLoad(p,mode,scope)
    p=app.combine(p)
    if p=='rom/modules/main/cc/expect.lua' then return function()return checks end end
@@ -347,6 +383,11 @@ return function(E,base,fetch)
   local win={win=native,winMode='windowed',title=installed[id]}
   env.LevelOS={self={window=win},setTitle=function(s)win.title=tostring(s) end,
     maximize=function()win.winMode='maximized' end,setWin=function()return native.getSize()end}
+  function env.paintutils.drawFilledBox(x,y,x2,y2,c)
+   if c then t.setBackgroundColor(c) end
+   local row=(' '):rep(math.abs(x2-x)+1)
+   for j=math.min(y,y2),math.max(y,y2) do t.setCursorPos(math.min(x,x2),j);t.write(row) end
+  end
   local function runFile(p,window,...)
    local fn,err=localLoad(p);if not fn then return false,err end
    local old=script;script=app.combine(p);local ret=table.pack(pcall(fn,...));script=old
@@ -358,6 +399,7 @@ return function(E,base,fetch)
    local f=app.open(p,'r');if not f then return nil end
    local s=f.readAll();f.close();return env.textutils.unserialize((s:gsub(string.char(194)..'([\128-\191])','%1')))
   end},isHolding=function(key)return E.held and E.held[key] or false end}
+  env.lUtils.popup=E.lUtils.popup
   function env.lUtils.centerText(s,y)
    local _,cy=t.getCursorPos();t.setCursorPos(math.floor((t.getSize()-#s)/2)+1,y or cy);t.write(s)
   end
@@ -443,6 +485,10 @@ return function(E,base,fetch)
      end
     end
    end
+  end
+  if id=='yroL1H1q' then
+   local decode=env.textutils.unserialise
+   env.textutils.unserialise=function(v)return decode((v:gsub(string.char(194)..'(['..string.char(128)..'-'..string.char(191)..'])','%1'))) end
   end
   local fn,err=load(src,'@'..id,'t',env)
   local ok=false;if fn then ok,err=pcall(fn) end

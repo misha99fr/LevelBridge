@@ -43,6 +43,12 @@ local function create(parent,x,y,w,h,visible)
  function t.getPaletteColor(c)return C.unpackRGB(p[c]) end
  function t.nativePaletteColor(c)return C.unpackRGB(pal[c]) end
  function t.blit(s,f,g)
+  local function normalize(v,c)
+   local fill=C.toBlit(c)
+   return v:sub(1,#s):lower():gsub('[^0-9a-f]',fill)..fill:rep(math.max(0,#s-#v))
+  end
+  if #f~=#s or f:find('[^0-9a-f]') then f=normalize(f,fg) end
+  if #g~=#s or g:find('[^0-9a-f]') then g=normalize(g,bg) end
   local row=rows[b];local l,r=math.max(1,a),math.min(w,a+#s-1)
   if row and l<=r then
    for k,v in ipairs({s,f,g}) do row[k]=row[k]:sub(1,l-1)..v:sub(l-a+1,r-a+1)..row[k]:sub(r+1) end

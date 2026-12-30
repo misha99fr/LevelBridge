@@ -4,7 +4,7 @@ local fs,event=require('Filesystem'),require('Event')
 local root=fs.path(system.getCurrentScript())
 local base=require('Paths').user.applicationData..'LevelBridge/'
 if not fs.isDirectory(base) then assert(fs.makeDirectory(base)) end
-local version='0.3.0-preview.4'
+local version='0.3.0-preview.6'
 local receipt=base..'accepted-version.txt'
 local accepted=fs.exists(receipt) and fs.read(receipt)==version
 local checked=false
@@ -39,6 +39,13 @@ local function button(x,y,width,label,bg,fg,fn)
 end
 -- Mark only explicitly tested catalogue revisions; installation is not a test.
 local checks={
+ yroL1H1q={'1667403124202',2,'Проверен запуск редактора. Не все команды доступны.'},
+ Vp3aStgl={'1611243175537',1,'Результат остаётся на экране до нажатия F12.'},
+ nCRVC0sJ={'1611476841868',3,'Компоненты загрузчика LevelOS, не отдельное приложение.'},
+ yrpUGKn3={'1723387019598',3,'Самому редактору нужен полный API Shapescape.'},
+ yqOLqC2m={'1663793359278',3,'Нужны окна и скрипты полного Shapescape.'},
+ mOEOetye={'1771802386337',3,'Для edit.sgui нужны полный Shapescape и API окон.'},
+ YkJ10exd={'1622565474910',2,'Демо: переключение экранов двери, без управления редстоуном.'},
  V69p1EZ6={'1722861749724',1,'Проверено: запуск в MineOS, меню выбора сложности.'},
  WNQekvHQ={'1700021732937',1,'Работает ввод и echo. Команды MineOS недоступны.'},
  GKP6PsgR={'1666539604456',1,'Проверены игровой цикл и ввод. Графика упрощена.'},
@@ -54,7 +61,7 @@ local tones={green,accent,0xFF9583,dim,0xFF9583}
 local function status(a)
  if a.demo then return 1,'Проверка терминала без сети.' end
  local v=checks[a.code]
- if R.failed[a.code] and not (v and v[1]==a.revision and v[2]==3) then return 5,'Сбой в этой сессии. См. compat.log.' end
+ if R.failed[a.code] and not (v and v[1]==a.revision and v[2]==3) then return 5,tostring(R.failed[a.code]) end
  if v and v[1]==a.revision then return v[2],v[3] end
  return 4,'Запускайте только знакомые приложения.'
 end
@@ -96,6 +103,92 @@ local function proceed()
  if not ok or not saved then R.message='Не удалось сохранить выбор. При следующем запуске предупреждение появится снова.' end
 end
 local function toggle()checked=not checked end
+-- A native MineOS window. Only LevelBridge guests expose a stop action.
+local manager
+win.levelBridgeTask=function()
+ local r=R
+ return r.job or 'LevelBridge',r.task,r.finished,function(expected)
+  if expected and expected==r.task then
+   r.stop();r.message='Задача остановлена';editing=false;confirm=nil
+  end
+ end
+end
+local function openTasks()
+ if manager then manager:focus();ws:draw();return end
+ local width,height=math.min(76,W-2),math.min(21,H-1)
+ local _,m=system.addWindow(GUI.filledWindow(1,1,width,height,ink),true)
+ manager=m;m.actionButtons.maximize.disabled=true
+ local heading=m:addChild(GUI.object(12,2,width-12,1));heading.blockScreenEvents=false
+ heading.draw=function(o)screen.drawText(o.x,o.y,white,'Диспетчер задач   /   MineOS')end
+ local area=m:addChild(GUI.object(1,4,width,height-3))
+ local offset,selected,armed=0,win,nil
+ local rows={};local count=area.height-8
+ local function windows()
+  local container=system.getWindowsContainer and system.getWindowsContainer() or win.parent
+  local list={};local valid=false
+  for _,v in ipairs(container.children)do
+   if v~=m and v.focus and v.minimize then
+    list[#list+1]=v;if v==selected then valid=true end
+   end
+  end
+  if not valid then selected=list[1];armed=nil end
+  return list
+ end
+ local function info(v)
+  if v.levelBridgeTask then return v.levelBridgeTask() end
+  local path=v.dockIcon and v.dockIcon.path or ''
+  return (v.titleLabel and v.titleLabel.text) or path:match('([^/]+)%.app/?$') or v.title or 'Окно MineOS'
+ end
+ local function label(x,y,value,color,limit)screen.drawText(area.x+x-1,area.y+y-1,color,clip(value,limit or width-x+1))end
+ local function block(x,y,w,color)screen.drawRectangle(area.x+x-1,area.y+y-1,w,1,color,white,' ')end
+ local function btn(x,text,enabled,bg)
+  block(x,area.height-1,18,enabled and bg or detail);label(x+1,area.height-1,text,enabled and white or dim,17)
+ end
+ area.draw=function()
+  local total=computer.totalMemory();local used=math.max(0,total-computer.freeMemory());local ratio=used/math.max(1,total)
+  label(3,1,('RAM  %d / %d КиБ  ·  %d%%'):format(math.floor(used/1024),math.floor(total/1024),math.floor(ratio*100)),white)
+  block(3,2,width-4,detail);local bar=math.floor((width-4)*ratio);if bar>0 then block(3,2,bar,ratio>0.85 and accent or green) end
+  local list=windows();offset=math.max(0,math.min(offset,#list-count));rows={}
+  label(3,4,'Окна: '..#list,dim);label(width-33,4,'Среда',dim);label(width-17,4,'Состояние',dim)
+  for i=1,count do
+   local v=list[i+offset];if not v then break end;rows[i]=v
+   local name,task,finished=info(v);local y=4+i
+   if v==selected then block(2,y,width-2,detail) end
+   label(3,y,name,v==selected and accent or white,width-37)
+   label(width-33,y,v.levelBridgeTask and 'LevelBridge' or 'MineOS',dim)
+   label(width-17,y,v.hidden and 'Свёрнуто' or finished and 'Завершено' or task and 'Выполняется' or 'Открыто',task and green or dim)
+  end
+  local task=selected and select(2,info(selected));if task~=armed then armed=nil end
+  label(3,area.height-3,armed and 'Несохранённые данные пропадут. Подтвердите остановку.' or 'Выберите окно. Остановить можно только задачу LevelBridge.',armed and accent or dim,width-4)
+  btn(3,'Перейти',selected~=nil,0x276D65);btn(24,selected and selected.hidden and 'Развернуть' or 'Свернуть',selected~=nil,panel)
+  btn(width-19,armed and 'Подтвердить' or 'Остановить',task~=nil,0xA54540)
+ end
+ area.eventHandler=function(_,o,e,_,a,b,c)
+  if m.hidden then return end
+  if e=='scroll' then offset=offset-c;armed=nil
+  elseif e=='touch' then
+   local x,y=math.ceil(a)-o.x+1,math.ceil(b)-o.y+1
+   if rows[y-4] then selected=rows[y-4];armed=nil
+   elseif y==o.height-1 and selected then
+    windows();if not selected then return end
+    local _,task,_,stop=info(selected)
+    if x>=3 and x<21 then armed=nil;selected:focus()
+    elseif x>=24 and x<42 then armed=nil;selected:minimize()
+    elseif x>=width-19 and x<width-1 and task and stop then
+     if armed==task then stop(task);armed=nil else armed=task end
+    else armed=nil end
+   else armed=nil end
+  else return end
+  ws:draw()
+ end
+ local refresh=event.addHandler(function()if not m.hidden then ws:draw()end end,1)
+ local close=m.remove
+ m.remove=function(self,...)
+  if manager~=m then return end
+  manager=nil;event.removeHandler(refresh);return close(self,...)
+ end
+ ws:draw()
+end
 local function decline()win:remove()end
 local function warning(h)
  local x=math.floor((W-66)/2)+1;local y=math.floor((h-15)/2)+1
@@ -114,23 +207,25 @@ local function warning(h)
  button(x+44,y+12,18,'Продолжить',checked and accent or detail,checked and ink or dim,proceed)
 end
 title.draw=function(o)
- screen.drawText(o.x,o.y,white,'LevelBridge');screen.drawText(o.x+14,o.y,dim,'/   '..clip(R.job or '0.3 · Preview 4',o.width-18))
+ screen.drawText(o.x,o.y,white,'LevelBridge');screen.drawText(o.x+14,o.y,dim,'/   '..clip(R.job or '0.3 · Preview 6',o.width-18))
 end
 view.draw=function(o)
  local h=o.height;zones={}
  if not accepted then warning(h);return end
  rect(1,1,W,h,panel)
  if R.flush then
-  button(2,1,17,'< Назад   F12',accent,ink,back);text(21,1,R.job,white)
+  button(W-15,1,15,'Задачи  F10',detail,white,openTasks)
+  button(2,1,17,'< Назад   F12',accent,ink,back);text(21,1,R.job..(R.finished and '  /  Завершено' or ''),white,W-37)
   R.left,R.top=o.x,o.y+2;R.flush(true);return
  end
  rect(1,1,S,h,side);rect(right,1,D,h,detail)
  text(3,2,'LEVEL / STORE',accent)
  for i,label in ipairs(tabs)do
-  local y=3+i*3
-  if tab==i then rect(1,y-1,S,3,ink);rect(1,y-1,1,3,accent) end
-  text(3,y,label,tab==i and white or dim,S-2);zone(1,y-1,S,3,function()selectTab(i)end)
+  local y=h<21 and 3+i*2 or 3+i*3
+  if tab==i then rect(1,y,S,1,ink);rect(1,y,1,1,accent) end
+  text(3,y,label,tab==i and white or dim,S-2);zone(1,y,S,2,function()selectTab(i)end)
  end
+ button(2,h-5,S-2,'Задачи  F10',ink,accent,openTasks)
  text(3,h-4,R.online and 'В сети' or 'Локальный список',R.online and green or dim,S-2)
  button(2,h-2,S-2,'Обновить',detail,white,function()R.begin('Обновление',R.refresh)end)
  local rows=list();local width=right-S-1
@@ -159,7 +254,9 @@ view.draw=function(o)
   text(x,2,a.name,white,n);text(x,3,'@'..a.author,dim,n)
   text(x,5,a.demo and 'Встроенный тест' or 'ID  '..a.code,dim,n)
   local st=status(a);text(x,6,badges[st],tones[st],n)
-  if installed or a.demo then
+  if st==3 and not installed then
+   rect(x,8,n,1,ink);text(x+1,8,'Недоступно',dim,n-1)
+  elseif installed or a.demo then
    if st==3 then rect(x,8,n,1,ink);text(x+1,8,'Запуск недоступен',dim,n-1) else button(x,8,n,'Запустить',accent,ink,function()run(a)end) end
    if installed then button(x,10,n,confirm=='del' and 'Удалить пакет?' or 'Удалить',ink,0xFF9583,function()change(a,'del')end) end
   else
@@ -193,7 +290,9 @@ local function handle(workspace,o,e,addr,a,b,c)
   else return end
   ws:draw();return
  end
- if e=='key_down' and b==88 and R.task then back();ws:draw();return end
+ if e=='key_down' and b==68 then openTasks();return end
+ if e=='touch' and R.flush and b<o.y+1 and a>=o.x+W-16 then openTasks();return end
+ if e=='key_down' and b==88 and (R.task or R.finished) then back();ws:draw();return end
  if R.flush then
   if e=='touch' and b<o.y+2 then if a>=o.x+1 and a<=o.x+17 then back() end
   elseif e=='key_down' then R.send('key',b,false);if a>=32 and a<256 then R.send('char',string.char(a))end
@@ -226,6 +325,7 @@ local timer=event.addHandler(function()
 end,0.1)
 local remove=win.remove
 win.remove=function(self,...)
+ if manager then manager:remove() end
  event.removeHandler(timer);if R.stop then R.stop() end;return remove(self,...)
 end
 win.actionButtons.maximize.disabled=true
